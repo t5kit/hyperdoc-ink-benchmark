@@ -1,4 +1,4 @@
-"""Command line: ``python -m hyperdoc_ink_benchmark.cli {list,fetch,inspect,fuse}``."""
+"""Command line: ``python -m hyperdoc_ink_benchmark.cli {list,fetch,inspect,fuse,split}``."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import data
+from . import data, splits
 
 
 def cmd_list(args: argparse.Namespace) -> None:
@@ -88,6 +88,24 @@ def cmd_fuse(args: argparse.Namespace) -> None:
     title = f"Mean fused spectrum per label, joined at {data.JOIN_NM:.0f} nm without correction"
     plot_spectra(panels, args.results / "step2_fused.png", title, join_nm=data.JOIN_NM)
     print(f"\nwritten: {args.results}/step2_join_steps.csv, {args.results}/step2_fused.png")
+
+
+def cmd_split(args: argparse.Namespace) -> None:
+    data.fetch_metadata(args.data)
+    items = splits.load_items(args.data)
+    by_number = {i.number: i for i in items}
+    print(f"{len(items)} minicubes with ink, {len({i.document for i in items})} documents")
+    for seed in range(args.seeds):
+        split = splits.make_split(items, seed)
+        splits.check_split(split, items)
+        path = splits.save_split(split, args.out)
+        train, test = ([by_number[n] for n in side] for side in (split.train, split.test))
+        pixels = [np.sum([i.pixels for i in side], axis=0) for side in (train, test)]
+        share = pixels[1] / (pixels[0] + pixels[1])
+        shares = ", ".join(f"{c} {x:.0%}" for c, x in zip(data.INK_CLASSES, share, strict=True))
+        documents = [len({i.document for i in side}) for side in (train, test)]
+        print(f"{path}: documents {documents[0]} / {documents[1]}, test pixels {shares}")
+        print("  historical test:", *sorted({i.document for i in test if i.subset != "mock-up"}))
 
 
 INK, MUTED, GRID = "#191919", "#666666", "#e4e4e4"
@@ -194,6 +212,11 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("numbers", nargs="*", help="minicube numbers; none for all fetched ones")
     p.add_argument("--results", type=Path, default=Path("results"), help="output folder")
     p.set_defaults(run=cmd_fuse)
+
+    p = commands.add_parser("split", help="make the document-level splits")
+    p.add_argument("--seeds", type=int, default=5, help="number of splits")
+    p.add_argument("--out", type=Path, default=Path("splits"), help="folder for the splits")
+    p.set_defaults(run=cmd_split)
 
     args = parser.parse_args(argv)
     args.run(args)
