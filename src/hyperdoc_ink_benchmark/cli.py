@@ -1,4 +1,4 @@
-"""Command line: ``python -m hyperdoc_ink_benchmark.cli {list,fetch,inspect}``."""
+"""Command line: ``python -m hyperdoc_ink_benchmark.cli {list,fetch,inspect,fuse}``."""
 
 from __future__ import annotations
 
@@ -58,8 +58,36 @@ def cmd_inspect(args: argparse.Namespace) -> None:
             panels.append((member.number, row["parent cube"].removesuffix("_reg"), []))
         panels[-1][2].append((wl, means))
     path = args.results / "step1_spectra.png"
-    plot_spectra(panels, path)
+    title = "Mean spectrum per label, VNIR (400-1000 nm) and SWIR (900-1700 nm) as measured"
+    plot_spectra(panels, path, title)
     print(f"\nfigure: {path}")
+
+
+def cmd_fuse(args: argparse.Namespace) -> None:
+    index = data.load_index(args.data)
+    numbers = args.numbers or sorted({p.name[:5] for p in (args.data / "minicubes").glob("*.h5")})
+    info = data.read_info(args.data)
+    table = ["minicube,parent_cube,label,name,pixels,step_percent"]
+    panels = []
+    for number in numbers:
+        pair = {m.sensor: m for m in data.select(index, [number])}
+        vnir, swir = (data.read_cube(args.data / "minicubes" / pair[s].name) for s in data.SENSORS)
+        member = pair["VNIR"]
+        parent = info[member.name]["parent cube"].removesuffix("_reg")
+        labels = data.read_labels(args.data, member.number, member.subset)
+        cube, wl = data.fuse(vnir, swir)
+        print(f"{member.number}  {parent}  {cube.shape}, {wl[0]:.0f}-{wl[-1]:.0f} nm")
+        for code, step in data.join_steps(vnir, swir, labels).items():
+            name, count = data.LABELS[code], np.count_nonzero(labels == code)
+            print(f"  {name:27} {count:7} px  step at {data.JOIN_NM:.0f} nm {100 * step:+6.1f}%")
+            table.append(f"{member.number},{parent},{code},{name},{count},{100 * step:.2f}")
+        means = {int(c): cube[labels == c].mean(axis=0) for c in np.unique(labels)}
+        panels.append((member.number, parent, [(wl, means)]))
+    args.results.mkdir(parents=True, exist_ok=True)
+    (args.results / "step2_join_steps.csv").write_text("\n".join(table) + "\n")
+    title = f"Mean fused spectrum per label, joined at {data.JOIN_NM:.0f} nm without correction"
+    plot_spectra(panels, args.results / "step2_fused.png", title, join_nm=data.JOIN_NM)
+    print(f"\nwritten: {args.results}/step2_join_steps.csv, {args.results}/step2_fused.png")
 
 
 INK, MUTED, GRID = "#191919", "#666666", "#e4e4e4"
@@ -79,8 +107,8 @@ def label_color(code: int) -> str:
     return OTHER_COLOR
 
 
-def plot_spectra(panels: list, path: Path) -> None:
-    """Mean spectrum per label, one panel per minicube; the two sensors are not joined."""
+def plot_spectra(panels: list, path: Path, title: str, join_nm: float | None = None) -> None:
+    """Mean spectrum per label, one panel per minicube, with an optional mark at the join."""
     import matplotlib
 
     matplotlib.use("Agg")
@@ -95,6 +123,8 @@ def plot_spectra(panels: list, path: Path) -> None:
     for ax in axes.flat[len(panels) :]:
         ax.set_visible(False)
     for i, (ax, (number, parent, sensors)) in enumerate(zip(axes.flat, panels, strict=False)):
+        if join_nm is not None:
+            ax.axvline(join_nm, color=MUTED, lw=1, ls=(0, (6, 4)), zorder=1)
         for wl, means in sensors:
             for code, mean in means.items():
                 ax.plot(wl, mean, color=label_color(code), lw=2, solid_capstyle="round")
@@ -129,7 +159,7 @@ def plot_spectra(panels: list, path: Path) -> None:
     keys = [Line2D([], [], color=CLASS_COLORS[c], lw=2, label=CLASS_NAMES[c]) for c in CLASS_COLORS]
     keys.append(Line2D([], [], color=OTHER_COLOR, lw=2, label="Substrate, pencil or other"))
     fig.suptitle(
-        "Mean spectrum per label, VNIR (400-1000 nm) and SWIR (900-1700 nm) as measured",
+        title,
         x=0.01,
         ha="left",
         fontsize=11,
@@ -159,6 +189,11 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("numbers", nargs="+", help="minicube numbers, already fetched")
     p.add_argument("--results", type=Path, default=Path("results"), help="figure folder")
     p.set_defaults(run=cmd_inspect)
+
+    p = commands.add_parser("fuse", help="join VNIR and SWIR; record the step at the join")
+    p.add_argument("numbers", nargs="*", help="minicube numbers; none for all fetched ones")
+    p.add_argument("--results", type=Path, default=Path("results"), help="output folder")
+    p.set_defaults(run=cmd_fuse)
 
     args = parser.parse_args(argv)
     args.run(args)

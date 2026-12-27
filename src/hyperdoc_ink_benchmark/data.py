@@ -59,6 +59,8 @@ INK_CLASSES = {
     "NCC": (4, 5, 9),
 }
 
+JOIN_NM = 950.0  # VNIR below, SWIR from here on
+
 _CUBE_NAME = re.compile(r"^(\d{5})-(VNIR|SWIR)-([a-z-]+)\.h5$")
 _LOCAL_HEADER = 30  # fixed part of a zip local file header, in bytes
 
@@ -274,6 +276,29 @@ def mean_spectra(cube: Cube, labels: np.ndarray) -> dict[int, np.ndarray]:
     if labels.shape != cube.data.shape[:2]:
         raise ValueError(f"labels {labels.shape} do not match cube {cube.data.shape[:2]}")
     return {int(c): cube.data[labels == c].mean(axis=0) for c in np.unique(labels)}
+
+
+def fuse(vnir: Cube, swir: Cube, join_nm: float = JOIN_NM) -> tuple[np.ndarray, np.ndarray]:
+    """Join the two sensors: VNIR bands below ``join_nm``, SWIR bands from it on.
+
+    The values are left as measured, so a step can remain at the join; see ``join_steps``.
+    Returns the cube (height, width, bands) and its wavelengths.
+    """
+    if vnir.data.shape[:2] != swir.data.shape[:2]:
+        raise ValueError(f"VNIR {vnir.data.shape[:2]} and SWIR {swir.data.shape[:2]} differ")
+    low, high = vnir.wavelengths < join_nm, swir.wavelengths >= join_nm
+    data = np.concatenate([vnir.data[..., low], swir.data[..., high]], axis=2)
+    return data, np.concatenate([vnir.wavelengths[low], swir.wavelengths[high]])
+
+
+def join_steps(
+    vnir: Cube, swir: Cube, labels: np.ndarray, join_nm: float = JOIN_NM
+) -> dict[int, float]:
+    """Step at the join per label: mean SWIR over mean VNIR at ``join_nm``, minus 1."""
+    v = mean_spectra(vnir, labels)
+    s = mean_spectra(swir, labels)
+    i, j = (int(np.flatnonzero(c.wavelengths == join_nm)[0]) for c in (vnir, swir))
+    return {code: float(s[code][j] / v[code][i] - 1) for code in v}
 
 
 _TABLE = "{urn:oasis:names:tc:opendocument:xmlns:table:1.0}"

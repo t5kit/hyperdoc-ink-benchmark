@@ -160,3 +160,35 @@ def test_cli_fetch_and_inspect(root, capsys):
     assert "fetched 2 files" in out
     assert "(2, 3, 161)" in out
     assert (root / "out" / "step1_spectra.png").stat().st_size > 0
+
+
+def flat_cube(wavelengths, value):
+    return data.Cube(np.full((2, 3, len(wavelengths)), value), wavelengths, {})
+
+
+def test_fuse_takes_each_band_once_and_keeps_the_values():
+    vnir = flat_cube(np.arange(400.0, 1001, 5), 0.5)
+    swir = flat_cube(np.arange(900.0, 1701, 5), 0.6)
+    cube, wl = data.fuse(vnir, swir)
+    np.testing.assert_array_equal(wl, np.arange(400, 1701, 5))
+    assert cube.shape == (2, 3, 261)
+    assert (cube[..., wl < 950] == 0.5).all()
+    assert (cube[..., wl >= 950] == 0.6).all()
+    steps = data.join_steps(vnir, swir, LABEL_IMAGE)
+    assert steps == pytest.approx({2: 0.2, 13: 0.2})
+
+
+def test_fuse_rejects_cubes_of_different_size():
+    vnir = flat_cube(np.arange(400.0, 1001, 5), 0.5)
+    swir = flat_cube(np.arange(900.0, 1701, 5), 0.6)
+    with pytest.raises(ValueError, match="differ"):
+        data.fuse(vnir, data.Cube(swir.data[:1], swir.wavelengths, {}))
+
+
+def test_cli_fuse_records_the_steps(root, capsys):
+    cli.main(["--data", str(root), "fetch", "296"])
+    cli.main(["--data", str(root), "fuse", "--results", str(root / "out")])
+    assert "(2, 3, 261), 400-1700 nm" in capsys.readouterr().out
+    lines = (root / "out" / "step2_join_steps.csv").read_text().splitlines()
+    assert len(lines) == 3  # a header and two labels
+    assert (root / "out" / "step2_fused.png").stat().st_size > 0
