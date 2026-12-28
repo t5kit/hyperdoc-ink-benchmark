@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import time
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import joblib
@@ -118,7 +118,8 @@ def cmd_split(args: argparse.Namespace) -> None:
         print("  historical test:", *sorted({i.document for i in test if i.subset != "mock-up"}))
 
 
-def cmd_train(args: argparse.Namespace) -> None:
+def load_split_pixels(args: argparse.Namespace) -> tuple[classical.Pixels, classical.Pixels]:
+    """Training pixels (a sample) and test pixels (all) of a split; the same for all models."""
     split = splits.load_split(args.splits / f"seed{args.seed}.json")
     mockups = set(json.loads((args.splits / "mockups.json").read_text()))
     items = [
@@ -130,10 +131,14 @@ def cmd_train(args: argparse.Namespace) -> None:
     train = classical.subsample(pool, classical.TRAIN_PIXELS, args.seed)
     if set(train.document) & set(test.document):
         raise RuntimeError("a document is in both the training and the test pixels")
-    del pool
+    print(f"seed {args.seed}: {len(train.y)} training and {len(test.y)} test pixels", flush=True)
+    return train, test
+
+
+def cmd_train(args: argparse.Namespace) -> None:
+    train, test = load_split_pixels(args)
     folder = args.results / "classical"
     (folder / "models").mkdir(parents=True, exist_ok=True)
-    print(f"seed {args.seed}: {len(train.y)} training and {len(test.y)} test pixels", flush=True)
 
     keep = classical.outside_overlap(train.wavelengths)
     models = classical.make_models(args.seed, args.jobs)
@@ -159,20 +164,51 @@ def cmd_train(args: argparse.Namespace) -> None:
     (folder / f"seed{args.seed}_settings.json").write_text(json.dumps(chosen, indent=1) + "\n")
 
 
+def cmd_train_cnn(args: argparse.Namespace) -> None:
+    import torch
+
+    from . import cnn
+
+    train, test = load_split_pixels(args)
+    device = cnn.default_device()
+    start = time.perf_counter()
+    model, history = cnn.fit(train, args.seed, device)
+    fitted = time.perf_counter()
+    predicted = cnn.predict(model, test.x, device)
+    print(
+        f"seed {args.seed} CNN on {device.type}: fit {fitted - start:.1f} s, "
+        f"predict {time.perf_counter() - fitted:.1f} s, best epoch {history.best_epoch + 1} "
+        f"of {len(history.macro_f1)}, validation macro F1 "
+        f"{history.macro_f1[history.best_epoch]:.3f}",
+        flush=True,
+    )
+    folder = args.results / "cnn"
+    folder.mkdir(parents=True, exist_ok=True)
+    torch.save(model.state_dict(), folder / f"seed{args.seed}.pt")
+    np.savez_compressed(
+        folder / f"seed{args.seed}.npz",
+        y=test.y,
+        number=test.number,
+        document=test.document,
+        subset=test.subset,
+        pred_CNN=predicted,
+    )
+    (folder / f"seed{args.seed}_history.json").write_text(json.dumps(asdict(history)) + "\n")
+
+
 def cmd_evaluate(args: argparse.Namespace) -> None:
-    folder = args.results / "classical"
     by_scope, by_document = [], []
-    paths = sorted(folder.glob("seed*.npz"))
+    paths = sorted(p for f in ("classical", "cnn") for p in (args.results / f).glob("seed*.npz"))
     if not paths:
-        raise SystemExit(f"no predictions in {folder}; run train first")
+        raise SystemExit(f"no predictions in {args.results}; run train first")
     for path in paths:
         with np.load(path) as run:
             scope, document = evaluate.evaluate_run(dict(run), int(path.stem[4:]))
         by_scope += scope
         by_document += document
-    evaluate.write_csv(folder / "scores.csv", by_scope)
-    evaluate.write_csv(folder / "per_document.csv", by_document)
-    print(f"mean +- standard deviation over {len(paths)} splits, in %")
+    evaluate.write_csv(args.results / "scores.csv", by_scope)
+    evaluate.write_csv(args.results / "per_document.csv", by_document)
+    print(f"mean +- standard deviation over {len({r['seed'] for r in by_scope})} splits, in %")
     summary = evaluate.summarize(by_scope)
     names = ("accuracy", "macro_f1", *(f"f1_{c}" for c in evaluate.CLASSES))
     for scope in evaluate.SCOPES:
@@ -299,6 +335,12 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--splits", type=Path, default=Path("splits"), help="folder of the splits")
     p.add_argument("--results", type=Path, default=Path("results"), help="output folder")
     p.set_defaults(run=cmd_train)
+
+    p = commands.add_parser("train-cnn", help="train the 1D CNN on one split")
+    p.add_argument("--seed", type=int, required=True, help="which split")
+    p.add_argument("--splits", type=Path, default=Path("splits"), help="folder of the splits")
+    p.add_argument("--results", type=Path, default=Path("results"), help="output folder")
+    p.set_defaults(run=cmd_train_cnn)
 
     p = commands.add_parser("evaluate", help="score the saved predictions of all splits")
     p.add_argument("--results", type=Path, default=Path("results"), help="output folder")
