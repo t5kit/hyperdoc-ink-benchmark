@@ -65,3 +65,21 @@ def test_each_class_must_be_in_the_historical_test_documents(items):
 def test_save_and_load(items, tmp_path):
     split = splits.make_split(items, 3)
     assert splits.load_split(splits.save_split(split, tmp_path)) == split
+
+
+def test_halves_test_the_same_minicubes_and_share_the_documents(items):
+    document = {i.number: i.document for i in items}
+    split = splits.make_split(items, 0)
+    halves = splits.halve_test(split, items, 0)
+    assert sorted(halves[0].test + halves[1].test) == sorted(split.test)
+    for half in halves:
+        assert not set(half.train) & set(half.test)
+        assert {document[n] for n in half.test} <= {document[n] for n in half.train}
+
+
+def test_minicube_split_ignores_documents(items):
+    split = splits.make_minicube_split(items, 0)
+    assert sorted(split.train + split.test) == sorted(i.number for i in items)
+    assert len(split.test) == 8 + 6 + 6
+    with pytest.raises(ValueError, match="both sides"):
+        splits.check_split(split, items)

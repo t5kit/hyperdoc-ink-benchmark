@@ -217,6 +217,38 @@ def cmd_repeat_cnn(args: argparse.Namespace) -> None:
     evaluate.write_csv(args.results / "cnn_repeats" / f"seed{args.seed}.csv", rows)
 
 
+def cmd_check_svm(args: argparse.Namespace) -> None:
+    """Score the SVM with other training sets than the benchmark's, to explain its scores."""
+    mockups = set(json.loads((args.splits / "mockups.json").read_text()))
+    items = [
+        i for i in splits.load_items(args.data) if i.subset != "mock-up" or i.number in mockups
+    ]
+    published = splits.load_split(args.splits / f"seed{args.seed}.json")
+    parts = {
+        "documents": lambda: [published],
+        "shared": lambda: splits.halve_test(published, items, args.seed),
+        "minicubes": lambda: [splits.make_minicube_split(items, args.seed)],
+    }[args.split]()
+    pixels = classical.load_pixels(args.data, items)
+
+    def run(split: splits.Split) -> tuple[np.ndarray, np.ndarray]:
+        pool = pixels.take(np.flatnonzero(np.isin(pixels.number, split.train)))
+        train = classical.subsample(pool, args.pixels, args.seed)
+        model, grid = classical.make_models(args.seed, 1)["SVM"]
+        model, _ = classical.fit(model, grid, train, args.seed)
+        at = np.flatnonzero(np.isin(pixels.number, split.test))
+        return at, classical.predict(model, pixels.x[at], args.jobs)
+
+    done = joblib.Parallel(len(parts), prefer="threads")(joblib.delayed(run)(p) for p in parts)
+    at, predicted = (np.concatenate(column) for column in zip(*done, strict=True))
+    base = {"y": pixels.y[at], "document": pixels.document[at], "subset": pixels.subset[at]}
+    by_scope, _ = evaluate.evaluate_run(base | {"pred_SVM": predicted}, args.seed)
+    rows = [{"split": args.split, "train_pixels": args.pixels, **row} for row in by_scope]
+    name = f"{args.split}_{args.pixels}_seed{args.seed}.csv"
+    evaluate.write_csv(args.results / "svm_checks" / name, rows)
+    print(f"{name}: accuracy {rows[0]['accuracy']:.4f} on {len(at)} test pixels", flush=True)
+
+
 def load_run(results: Path, seed: int) -> dict[str, np.ndarray]:
     """Test pixels of a split with the predictions of all models trained on it."""
     run: dict[str, np.ndarray] = {}
@@ -509,6 +541,21 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--splits", type=Path, default=Path("splits"), help="folder of the splits")
     p.add_argument("--results", type=Path, default=Path("results"), help="output folder")
     p.set_defaults(run=cmd_repeat_cnn)
+
+    p = commands.add_parser("check-svm", help="score the SVM on other training sets")
+    p.add_argument("--seed", type=int, required=True, help="which split")
+    p.add_argument(
+        "--split",
+        choices=("documents", "shared", "minicubes"),
+        default="documents",
+        help="documents: as published; shared: same test pixels, but training also sees other "
+        "minicubes of the test documents; minicubes: a random split that ignores documents",
+    )
+    p.add_argument("--pixels", type=int, default=classical.TRAIN_PIXELS, help="training pixels")
+    p.add_argument("--jobs", type=int, default=2, help="threads for the prediction")
+    p.add_argument("--splits", type=Path, default=Path("splits"), help="folder of the splits")
+    p.add_argument("--results", type=Path, default=Path("results"), help="output folder")
+    p.set_defaults(run=cmd_check_svm)
 
     p = commands.add_parser("evaluate", help="score the saved predictions of all splits")
     p.add_argument("--results", type=Path, default=Path("results"), help="output folder")
