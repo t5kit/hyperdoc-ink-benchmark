@@ -1,10 +1,12 @@
 """Draw the README figures from local data and results: ``uv run python docs/make_figures.py``.
 
-Needs the fetched data and the outputs of ``train``, ``train-cnn`` and ``map``.
+Needs the fetched data and the outputs of ``train``, ``train-cnn``, ``repeat-cnn``,
+``evaluate`` and ``map``.
 """
 
 import csv
 import shutil
+from collections import defaultdict
 from pathlib import Path
 
 import matplotlib
@@ -56,13 +58,22 @@ def banner() -> None:
 
 
 def table() -> None:
-    """Print the results table of the README."""
-    with (RESULTS / "cleaning_scores.csv").open() as f:
-        rows = list(csv.DictReader(f))
+    """Print the results table of the README.
+
+    The CNN counts with its mean over all trainings on a split, so that the standard
+    deviation is over the splits for every model.
+    """
+    rows = []
+    for path in (RESULTS / "cleaning_scores.csv", *sorted(RESULTS.glob("cnn_repeats/*.csv"))):
+        with path.open() as f:
+            rows += csv.DictReader(f)
 
     def cell(model: str, scope: str, window: int, name: str) -> str:
-        key = (model, scope, str(window))
-        v = [100 * float(r[name]) for r in rows if (r["model"], r["scope"], r["window"]) == key]
+        by_split = defaultdict(list)
+        for r in rows:
+            if (r["model"], r["scope"], r["window"]) == (model, scope, str(window)):
+                by_split[r["seed"]].append(100 * float(r[name]))
+        v = [np.mean(scores) for scores in by_split.values()]
         return f"{np.mean(v):.1f} ± {np.std(v, ddof=1):.1f}"
 
     for model in ("SVM", "CNN", "RF", "KNN", "LDA", "PLS-DA"):

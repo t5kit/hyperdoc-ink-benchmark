@@ -76,10 +76,19 @@ def hold_out(train: Pixels, seed: int) -> np.ndarray:
 
 
 def fit(
-    train: Pixels, seed: int, device: torch.device, max_epochs: int = MAX_EPOCHS
+    train: Pixels,
+    seed: int,
+    device: torch.device,
+    max_epochs: int = MAX_EPOCHS,
+    init: int | None = None,
 ) -> tuple[SpectrumCNN, History]:
-    """Train on most documents; keep the weights that score best on the held-out ones."""
-    torch.manual_seed(seed)
+    """Train on most documents; keep the weights that score best on the held-out ones.
+
+    ``seed`` picks the held-out documents. ``init`` sets the starting weights, the dropout
+    and the order of the batches; it is ``seed`` unless given.
+    """
+    init = seed if init is None else init
+    torch.manual_seed(init)
     held_out = hold_out(train, seed)
     x = torch.from_numpy(train.x[~held_out]).to(device)
     y = torch.from_numpy(train.y[~held_out]).long().to(device)
@@ -89,7 +98,7 @@ def fit(
     loss_of = nn.CrossEntropyLoss()
     history = History(sorted(set(train.document[held_out].tolist())))
     best = copy.deepcopy(model.state_dict())
-    order = np.random.default_rng(seed)
+    order = np.random.default_rng(init)
     for epoch in range(max_epochs):
         model.train()
         for batch in np.array_split(order.permutation(len(y)), max(1, len(y) // BATCH)):

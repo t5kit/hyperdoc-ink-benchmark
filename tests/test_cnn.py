@@ -36,3 +36,13 @@ def test_cnn_learns_separable_classes_and_repeats():
     assert (predicted == test.y).mean() > 0.95
     again, _ = cnn.fit(train, 0, CPU, max_epochs=3)
     np.testing.assert_array_equal(predicted, cnn.predict(again, test.x, CPU))
+
+
+def test_init_changes_the_weights_but_not_the_held_out_documents():
+    pixels = made_up_pixels(documents=6, per_class=10)
+    first, a = cnn.fit(pixels, 0, CPU, max_epochs=1)
+    default, _ = cnn.fit(pixels, 0, CPU, max_epochs=1, init=0)
+    other, b = cnn.fit(pixels, 0, CPU, max_epochs=1, init=100)
+    assert a.documents == b.documents
+    assert torch.equal(first.net[-1].weight, default.net[-1].weight)
+    assert not torch.equal(first.net[-1].weight, other.net[-1].weight)

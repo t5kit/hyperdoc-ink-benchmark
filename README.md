@@ -25,14 +25,15 @@ the authors'.
 ## Results
 
 Test scores in %, mean ± standard deviation over five document-level splits. "Cleaned"
-means after filtering the predicted maps.
+means after filtering the predicted maps. The CNN was trained five times on each split, from
+different random starting weights, and counts with its mean per split.
 
 **All test documents** (mock-ups and historical)
 
 | Model | Accuracy | Accuracy, cleaned | Macro F1 | Macro F1, cleaned |
 |---|---|---|---|---|
 | SVM | 86.6 ± 5.0 | 88.8 ± 5.5 | 86.1 ± 5.4 | 88.3 ± 5.9 |
-| CNN | 86.2 ± 4.6 | 88.2 ± 5.0 | 85.5 ± 5.1 | 87.7 ± 5.5 |
+| CNN | 85.6 ± 5.1 | 87.7 ± 5.5 | 84.9 ± 5.6 | 87.1 ± 6.0 |
 | Random forest | 84.0 ± 4.0 | 85.4 ± 4.5 | 83.4 ± 4.4 | 84.8 ± 4.9 |
 | KNN | 83.3 ± 4.4 | 85.8 ± 4.7 | 82.8 ± 4.7 | 85.3 ± 4.9 |
 | LDA | 79.8 ± 4.4 | 81.3 ± 5.1 | 78.5 ± 5.7 | 80.0 ± 6.3 |
@@ -43,16 +44,16 @@ means after filtering the predicted maps.
 | Model | Accuracy | Accuracy, cleaned | Macro F1 | Macro F1, cleaned |
 |---|---|---|---|---|
 | SVM | 94.5 ± 5.1 | 95.2 ± 5.8 | 88.0 ± 7.8 | 89.6 ± 9.1 |
-| CNN | 95.6 ± 4.5 | 96.1 ± 4.5 | 90.0 ± 6.2 | 91.1 ± 6.3 |
+| CNN | 95.2 ± 4.6 | 95.8 ± 4.8 | 89.7 ± 6.4 | 91.0 ± 7.1 |
 | Random forest | 93.4 ± 4.7 | 94.3 ± 5.4 | 86.3 ± 7.4 | 87.9 ± 8.6 |
 | KNN | 91.5 ± 5.2 | 93.6 ± 5.4 | 82.3 ± 7.6 | 86.0 ± 8.6 |
 | LDA | 84.3 ± 7.0 | 83.9 ± 7.3 | 71.1 ± 6.5 | 70.5 ± 7.2 |
 | PLS-DA | 85.7 ± 6.7 | 85.4 ± 7.2 | 74.5 ± 7.8 | 74.0 ± 8.1 |
 
-- **The SVM and the CNN are about equal overall.** Before cleaning, the CNN is
-  slightly ahead on the historical documents in all five splits; after cleaning, its macro
-  F1 is ahead in three of five. We have not measured how much it varies with its random
-  starting weights.
+- **The SVM is slightly ahead overall, the CNN on the historical documents.** Both gaps are
+  small. The CNN averages about 1 point less than the SVM overall, and is ahead on the
+  historical documents in four of five splits. Between trainings on the same split, its
+  overall accuracy varies by about 2 points (standard deviation).
 - **We do not reach the paper's scores.** The paper reports more than 90% accuracy for every
   model and about 98% macro F1 for its deep model. Our splits, our training sample and
   possibly our class grouping differ, and we have not isolated the cause.
@@ -64,7 +65,8 @@ means after filtering the predicted maps.
 ### A document that works, and one that does not
 
 Predictions for *Genealogies_06*, which holds two inks. No part of this document was used
-to train the models shown.
+to train the models shown. All maps, and the CNN scores of single documents below, come from
+the first of the five trainings.
 
 ![Maps of Genealogies_06: most ink pixels are classified correctly](docs/map_good.png)
 
@@ -129,12 +131,15 @@ Train on the five splits, then score:
 for seed in 0 1 2 3 4; do
   hyperdoc train --seed $seed
   hyperdoc train-cnn --seed $seed
+  hyperdoc repeat-cnn --seed $seed
 done
 hyperdoc evaluate
 hyperdoc map
+uv run python docs/make_figures.py
 ```
 
-Tables, trained models and maps are written to `results/`. To look at single minicubes, use
+`repeat-cnn` trains the CNN four more times. The last command prints the tables above and
+redraws the images in `docs/`. Tables, trained models and maps are written to `results/`. To look at single minicubes, use
 `hyperdoc inspect 296` or `hyperdoc fuse 296`; `hyperdoc --help` lists all commands. The CNN
 scores can differ slightly from ours, because GPU training is not fully repeatable.
 

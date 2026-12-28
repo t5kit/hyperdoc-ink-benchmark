@@ -196,6 +196,27 @@ def cmd_train_cnn(args: argparse.Namespace) -> None:
     (folder / f"seed{args.seed}_history.json").write_text(json.dumps(asdict(history)) + "\n")
 
 
+def cmd_repeat_cnn(args: argparse.Namespace) -> None:
+    from . import cnn
+
+    train, test = load_split_pixels(args)
+    subset = dict(zip(test.number.tolist(), test.subset.tolist(), strict=True))
+    label_images = {n: data.read_labels(args.data, n, s) for n, s in subset.items()}
+    base = {"y": test.y, "document": test.document, "subset": test.subset}
+    device = cnn.default_device()
+    rows = []
+    for k in range(1, args.repeats + 1):
+        init = args.seed + 100 * k  # never the value used by train-cnn
+        model, history = cnn.fit(train, args.seed, device, init=init)
+        raw = cnn.predict(model, test.x, device)
+        cleaned = clean.clean_predictions(label_images, test.number, raw, clean.WINDOW)
+        for window, predicted in ((0, raw), (clean.WINDOW, cleaned)):
+            by_scope, _ = evaluate.evaluate_run(base | {"pred_CNN": predicted}, args.seed)
+            rows += [{"init": init, "window": window, **row} for row in by_scope]
+        print(f"seed {args.seed} init {init}: best epoch {history.best_epoch + 1}", flush=True)
+    evaluate.write_csv(args.results / "cnn_repeats" / f"seed{args.seed}.csv", rows)
+
+
 def load_run(results: Path, seed: int) -> dict[str, np.ndarray]:
     """Test pixels of a split with the predictions of all models trained on it."""
     run: dict[str, np.ndarray] = {}
@@ -481,6 +502,13 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--splits", type=Path, default=Path("splits"), help="folder of the splits")
     p.add_argument("--results", type=Path, default=Path("results"), help="output folder")
     p.set_defaults(run=cmd_train_cnn)
+
+    p = commands.add_parser("repeat-cnn", help="retrain the CNN from other starting weights")
+    p.add_argument("--seed", type=int, required=True, help="which split")
+    p.add_argument("--repeats", type=int, default=4, help="number of new trainings")
+    p.add_argument("--splits", type=Path, default=Path("splits"), help="folder of the splits")
+    p.add_argument("--results", type=Path, default=Path("results"), help="output folder")
+    p.set_defaults(run=cmd_repeat_cnn)
 
     p = commands.add_parser("evaluate", help="score the saved predictions of all splits")
     p.add_argument("--results", type=Path, default=Path("results"), help="output folder")
