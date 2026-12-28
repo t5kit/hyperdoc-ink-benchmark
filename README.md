@@ -57,7 +57,7 @@ different random starting weights, and counts with its mean per split.
 - **We do not reach the paper's scores.** The paper reports more than 90% accuracy for every
   model and about 98% macro F1 for its deep model. Our splits, our training sample and
   possibly our class grouping differ. We tested the first two on the SVM (next section):
-  each explains part of the gap at most.
+  neither explains the gap reliably.
 - **The choice of test documents matters a lot.** The accuracy of the SVM ranges from 78% to
   92% between splits.
 - **Most errors confuse pure metallo-gallate ink with the non-carbon class**, which includes
@@ -76,13 +76,21 @@ before cleaning, mean ± standard deviation over the five splits:
 | Fewer pixels | 12,500 | 84.8 ± 5.4 |
 | Fewer pixels | 25,000 | 86.1 ± 5.0 |
 | More pixels | 100,000 | 87.2 ± 4.5 |
+| All mock-ups of the training documents, not only our selection | 50,000 | 86.8 ± 4.8 |
+| All mock-ups of the training documents, not only our selection | 100,000 | 87.2 ± 4.5 |
 
 - **Seeing the test documents in training adds about 2 points**, but most of that comes from
   one split (+7.2 points; the other four range from −0.7 to +2.2).
 - **More training pixels add little.** Going from 50,000 to 100,000 adds 0.6 points overall
   and nothing on the historical documents.
-- **The rest is open.** We have not tested the class grouping, the mock-ups we left out or
-  another CNN design, and we do not know how the paper split its samples.
+- **More mock-ups do not help on average.** Single splits move by up to 3 points, in both
+  directions.
+- **One ink causes 31% of the errors.** Metallo-gallate mixed with earth is about 8% of the
+  test pixels, and half of it is taken for pure metallo-gallate. Without these pixels in the
+  test, the same SVM scores 90.0 ± 3.4. This is a hint, not a better result: we do not know
+  whether the paper treats this ink as we do.
+- **The rest is open.** We have not retrained with another class grouping or another CNN
+  design, and we do not know how the paper split its samples.
 
 ### A document that works, and one that does not
 
@@ -166,6 +174,13 @@ redraws the images in `docs/`. Tables, trained models and maps are written to `r
 `hyperdoc check-svm` reruns the checks against the paper's scores, for example
 `hyperdoc check-svm --seed 0 --split shared` or `--seed 0 --pixels 100000`. The CNN
 scores can differ slightly from ours, because GPU training is not fully repeatable.
+
+`check-svm --mockups all` needs the other mock-ups with ink as well (6.5 GB more to
+download, 14 GB on disk):
+
+```
+hyperdoc fetch $(uv run python -c "import json; s = json.load(open('splits/seed0.json')); print(*s['train'], *s['test'])")
+```
 
 ## Citation
 
