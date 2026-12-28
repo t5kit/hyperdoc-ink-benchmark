@@ -59,6 +59,17 @@ def load_items(root: Path) -> list[Item]:
     return items
 
 
+def choose_mockups(items: list[Item], sizes: dict[str, int], per_class: int = 2) -> list[str]:
+    """The smallest minicubes holding each class of each mock-up, to limit the download."""
+    chosen = set()
+    mockups = [i for i in items if i.subset == "mock-up"]
+    for document in {i.document for i in mockups}:
+        for k in range(len(data.INK_CLASSES)):
+            group = [i.number for i in mockups if i.document == document and i.pixels[k]]
+            chosen.update(sorted(group, key=lambda n: (sizes[n], n))[:per_class])
+    return sorted(chosen)
+
+
 def _accepted(items: list[Item], test_documents: set[str]) -> bool:
     """Whether the test side has a fair share of each class, historical documents included."""
     pixels = np.array([i.pixels for i in items])

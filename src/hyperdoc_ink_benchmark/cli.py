@@ -1,13 +1,17 @@
-"""Command line: ``python -m hyperdoc_ink_benchmark.cli {list,fetch,inspect,fuse,split}``."""
+"""Command line: ``python -m hyperdoc_ink_benchmark.cli <command>``; see ``--help``."""
 
 from __future__ import annotations
 
 import argparse
+import json
+import time
+from dataclasses import replace
 from pathlib import Path
 
+import joblib
 import numpy as np
 
-from . import data, splits
+from . import classical, data, evaluate, splits
 
 
 def cmd_list(args: argparse.Namespace) -> None:
@@ -94,6 +98,12 @@ def cmd_split(args: argparse.Namespace) -> None:
     data.fetch_metadata(args.data)
     items = splits.load_items(args.data)
     by_number = {i.number: i for i in items}
+    sizes: dict[str, int] = {}
+    for m in data.load_index(args.data):
+        sizes[m.number] = sizes.get(m.number, 0) + m.compressed
+    mockups = splits.choose_mockups(items, sizes)
+    args.out.mkdir(parents=True, exist_ok=True)
+    (args.out / "mockups.json").write_text(json.dumps(mockups, indent=1) + "\n")
     print(f"{len(items)} minicubes with ink, {len({i.document for i in items})} documents")
     for seed in range(args.seeds):
         split = splits.make_split(items, seed)
@@ -106,6 +116,71 @@ def cmd_split(args: argparse.Namespace) -> None:
         documents = [len({i.document for i in side}) for side in (train, test)]
         print(f"{path}: documents {documents[0]} / {documents[1]}, test pixels {shares}")
         print("  historical test:", *sorted({i.document for i in test if i.subset != "mock-up"}))
+
+
+def cmd_train(args: argparse.Namespace) -> None:
+    split = splits.load_split(args.splits / f"seed{args.seed}.json")
+    mockups = set(json.loads((args.splits / "mockups.json").read_text()))
+    items = [
+        i for i in splits.load_items(args.data) if i.subset != "mock-up" or i.number in mockups
+    ]
+    train_numbers, test_numbers = set(split.train), set(split.test)
+    pool = classical.load_pixels(args.data, [i for i in items if i.number in train_numbers])
+    test = classical.load_pixels(args.data, [i for i in items if i.number in test_numbers])
+    train = classical.subsample(pool, classical.TRAIN_PIXELS, args.seed)
+    if set(train.document) & set(test.document):
+        raise RuntimeError("a document is in both the training and the test pixels")
+    del pool
+    folder = args.results / "classical"
+    (folder / "models").mkdir(parents=True, exist_ok=True)
+    print(f"seed {args.seed}: {len(train.y)} training and {len(test.y)} test pixels", flush=True)
+
+    keep = classical.outside_overlap(train.wavelengths)
+    models = classical.make_models(args.seed, args.jobs)
+    runs = [(name, *model, slice(None)) for name, model in models.items()]
+    svm, grid = classical.make_models(args.seed, args.jobs)["SVM"]
+    runs.append(("SVM-no-overlap", svm, grid, keep))
+    out = {"y": test.y, "number": test.number, "document": test.document, "subset": test.subset}
+    chosen = {}
+    for name, model, grid, bands in runs:
+        start = time.perf_counter()
+        part = replace(train, x=train.x[:, bands])
+        model, chosen[name] = classical.fit(model, grid, part, args.seed)
+        fitted = time.perf_counter()
+        out[f"pred_{name}"] = classical.predict(model, test.x[:, bands], args.jobs)
+        done = time.perf_counter()
+        print(
+            f"seed {args.seed} {name:15} fit {fitted - start:5.1f} s, "
+            f"predict {done - fitted:5.1f} s, {chosen[name]}",
+            flush=True,
+        )
+        joblib.dump(model, folder / "models" / f"seed{args.seed}_{name}.joblib")
+    np.savez_compressed(folder / f"seed{args.seed}.npz", **out)
+    (folder / f"seed{args.seed}_settings.json").write_text(json.dumps(chosen, indent=1) + "\n")
+
+
+def cmd_evaluate(args: argparse.Namespace) -> None:
+    folder = args.results / "classical"
+    by_scope, by_document = [], []
+    paths = sorted(folder.glob("seed*.npz"))
+    if not paths:
+        raise SystemExit(f"no predictions in {folder}; run train first")
+    for path in paths:
+        with np.load(path) as run:
+            scope, document = evaluate.evaluate_run(dict(run), int(path.stem[4:]))
+        by_scope += scope
+        by_document += document
+    evaluate.write_csv(folder / "scores.csv", by_scope)
+    evaluate.write_csv(folder / "per_document.csv", by_document)
+    print(f"mean +- standard deviation over {len(paths)} splits, in %")
+    summary = evaluate.summarize(by_scope)
+    names = ("accuracy", "macro_f1", *(f"f1_{c}" for c in evaluate.CLASSES))
+    for scope in evaluate.SCOPES:
+        print(f"\n{scope:16}" + "".join(f"{n:>14}" for n in names))
+        for (s, model), values in summary.items():
+            if s == scope:
+                cells = (f"{100 * m:.1f} +- {100 * d:.1f}" for m, d in map(values.get, names))
+                print(f"{model:16}" + "".join(f"{c:>14}" for c in cells))
 
 
 INK, MUTED, GRID = "#191919", "#666666", "#e4e4e4"
@@ -217,6 +292,17 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--seeds", type=int, default=5, help="number of splits")
     p.add_argument("--out", type=Path, default=Path("splits"), help="folder for the splits")
     p.set_defaults(run=cmd_split)
+
+    p = commands.add_parser("train", help="fit the classical models on one split")
+    p.add_argument("--seed", type=int, required=True, help="which split")
+    p.add_argument("--jobs", type=int, default=4, help="threads")
+    p.add_argument("--splits", type=Path, default=Path("splits"), help="folder of the splits")
+    p.add_argument("--results", type=Path, default=Path("results"), help="output folder")
+    p.set_defaults(run=cmd_train)
+
+    p = commands.add_parser("evaluate", help="score the saved predictions of all splits")
+    p.add_argument("--results", type=Path, default=Path("results"), help="output folder")
+    p.set_defaults(run=cmd_evaluate)
 
     args = parser.parse_args(argv)
     args.run(args)
