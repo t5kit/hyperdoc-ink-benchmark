@@ -56,11 +56,33 @@ different random starting weights, and counts with its mean per split.
   overall accuracy varies by about 2 points (standard deviation).
 - **We do not reach the paper's scores.** The paper reports more than 90% accuracy for every
   model and about 98% macro F1 for its deep model. Our splits, our training sample and
-  possibly our class grouping differ, and we have not isolated the cause.
+  possibly our class grouping differ. We tested the first two on the SVM (next section):
+  each explains part of the gap at most.
 - **The choice of test documents matters a lot.** The accuracy of the SVM ranges from 78% to
   92% between splits.
 - **Most errors confuse pure metallo-gallate ink with the non-carbon class**, which includes
   metallo-gallate mixtures.
+
+### Why are the scores lower than the paper's?
+
+We retrained the SVM with one thing changed at a time. Accuracy on all test documents in %,
+before cleaning, mean ± standard deviation over the five splits:
+
+| Training set | Pixels | Accuracy |
+|---|---|---|
+| **As in the tables above** | 50,000 | 86.6 ± 5.0 |
+| Same test pixels, but other minicubes of the test documents are in training | 50,000 | 88.6 ± 2.4 |
+| Random split by minicube, ignoring documents (other test pixels) | 50,000 | 89.3 ± 1.6 |
+| Fewer pixels | 12,500 | 84.8 ± 5.4 |
+| Fewer pixels | 25,000 | 86.1 ± 5.0 |
+| More pixels | 100,000 | 87.2 ± 4.5 |
+
+- **Seeing the test documents in training adds about 2 points**, but most of that comes from
+  one split (+7.2 points; the other four range from −0.7 to +2.2).
+- **More training pixels add little.** Going from 50,000 to 100,000 adds 0.6 points overall
+  and nothing on the historical documents.
+- **The rest is open.** We have not tested the class grouping, the mock-ups we left out or
+  another CNN design, and we do not know how the paper split its samples.
 
 ### A document that works, and one that does not
 
@@ -140,7 +162,9 @@ uv run python docs/make_figures.py
 
 `repeat-cnn` trains the CNN four more times. The last command prints the tables above and
 redraws the images in `docs/`. Tables, trained models and maps are written to `results/`. To look at single minicubes, use
-`hyperdoc inspect 296` or `hyperdoc fuse 296`; `hyperdoc --help` lists all commands. The CNN
+`hyperdoc inspect 296` or `hyperdoc fuse 296`; `hyperdoc --help` lists all commands.
+`hyperdoc check-svm` reruns the checks against the paper's scores, for example
+`hyperdoc check-svm --seed 0 --split shared` or `--seed 0 --pixels 100000`. The CNN
 scores can differ slightly from ours, because GPU training is not fully repeatable.
 
 ## Citation

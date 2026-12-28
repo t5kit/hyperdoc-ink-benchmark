@@ -112,6 +112,44 @@ def check_split(split: Split, items: Iterable[Item]) -> None:
         raise ValueError(f"documents on both sides: {', '.join(sorted(shared))}")
 
 
+def halve_test(split: Split, items: Iterable[Item], seed: int) -> tuple[Split, Split]:
+    """Two splits that together test ``split.test``, each training on the other half too.
+
+    The minicubes of each test document are shared between the halves, so most test
+    documents are also seen in training. For checks only: it breaks the document rule.
+    """
+    document = {i.number: i.document for i in items}
+    train, test = ([n for n in side if n in document] for side in (split.train, split.test))
+    rng = np.random.default_rng(1000 + seed)
+    halves: tuple[list[str], list[str]] = ([], [])
+    for name in sorted({document[n] for n in test}):
+        own = rng.permutation([n for n in test if document[n] == name]).tolist()
+        first = int(rng.integers(2))
+        for k, number in enumerate(own):
+            halves[(first + k) % 2].append(number)
+    a, b = (sorted(h) for h in halves)
+    return Split(seed, sorted(train + b), a), Split(seed, sorted(train + a), b)
+
+
+def make_minicube_split(items: list[Item], seed: int) -> Split:
+    """Draw 25% of the minicubes of each subset, whatever their document. For checks only."""
+    items = sorted(items, key=lambda i: i.number)
+    pixels = np.array([i.pixels for i in items])
+    rng = np.random.default_rng(1000 + seed)
+    for _ in range(MAX_DRAWS):
+        test: set[str] = set()
+        for subset in sorted({i.subset for i in items}):
+            own = [i.number for i in items if i.subset == subset]
+            count = max(1, round(TEST_FRACTION * len(own)))
+            test.update(rng.choice(own, count, replace=False).tolist())
+        in_test = np.array([i.number in test for i in items])
+        share = pixels[in_test].sum(axis=0) / pixels.sum(axis=0)
+        if ((share >= SHARE_RANGE[0]) & (share <= SHARE_RANGE[1])).all():
+            train = [i.number for i in items if i.number not in test]
+            return Split(seed, train, sorted(test))
+    raise RuntimeError(f"seed {seed}: no acceptable split in {MAX_DRAWS} draws")
+
+
 def save_split(split: Split, folder: Path) -> Path:
     path = folder / f"seed{split.seed}.json"
     folder.mkdir(parents=True, exist_ok=True)
