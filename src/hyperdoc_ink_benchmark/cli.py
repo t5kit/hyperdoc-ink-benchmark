@@ -11,7 +11,7 @@ from pathlib import Path
 import joblib
 import numpy as np
 
-from . import classical, data, evaluate, splits
+from . import classical, clean, data, evaluate, splits
 
 
 def cmd_list(args: argparse.Namespace) -> None:
@@ -196,6 +196,97 @@ def cmd_train_cnn(args: argparse.Namespace) -> None:
     (folder / f"seed{args.seed}_history.json").write_text(json.dumps(asdict(history)) + "\n")
 
 
+def load_run(results: Path, seed: int) -> dict[str, np.ndarray]:
+    """Test pixels of a split with the predictions of all models trained on it."""
+    run: dict[str, np.ndarray] = {}
+    for folder in ("classical", "cnn"):
+        path = results / folder / f"seed{seed}.npz"
+        if not path.exists():
+            continue
+        with np.load(path) as part:
+            for key in ("y", "number"):
+                if key in run and not np.array_equal(run[key], part[key]):
+                    raise RuntimeError(f"{path} holds other test pixels than the classical run")
+            run |= dict(part)
+    if not run:
+        raise SystemExit(f"no predictions for seed {seed} in {results}; run train first")
+    return run
+
+
+def cmd_map(args: argparse.Namespace) -> None:
+    subset = {m.number: m.subset for m in data.load_index(args.data)}
+    label_images: dict[str, np.ndarray] = {}
+    summary, table, drawn = [], [], set()
+    for seed in args.seeds:
+        run = load_run(args.results, seed)
+        for n in np.unique(run["number"]).tolist():
+            if n not in label_images:
+                label_images[n] = data.read_labels(args.data, n, subset[n])
+        truth = {
+            n: clean.to_map(label_images[n], run["y"][run["number"] == n])
+            for n in np.unique(run["number"]).tolist()
+        }
+        for n, image in truth.items():  # the saved order must match the image positions
+            for k, codes in enumerate(data.INK_CLASSES.values()):
+                if not np.array_equal(image == k, np.isin(label_images[n], codes)):
+                    raise RuntimeError(f"minicube {n}: predictions do not match the labels")
+        base = {k: run[k] for k in ("y", "number", "document", "subset")}
+        predictions = {k: v for k, v in run.items() if k.startswith("pred_")}
+        cleaned = {
+            w: {
+                k: clean.clean_predictions(label_images, run["number"], v, w)
+                for k, v in predictions.items()
+            }
+            for w in args.windows
+        }
+        versions = {0: predictions, **cleaned}
+        documents = {}
+        for window, values in versions.items():
+            by_scope, by_document = evaluate.evaluate_run(base | values, seed)
+            summary += [{"window": window, **row} for row in by_scope]
+            documents[window] = by_document
+        for before, after in zip(documents[0], documents[clean.WINDOW], strict=True):
+            row = {k: before[k] for k in ("seed", "model", "subset", "document", "pixels")}
+            table.append(row | {"before": before["accuracy"], "after": after["accuracy"]})
+        historical = np.unique(run["document"][run["subset"] != "mock-up"]).tolist()
+        for document in historical:
+            if document in drawn:
+                continue  # one map per document, from the first split that tests it
+            drawn.add(document)
+            keep = run["document"] == document
+            panels = []
+            for n in np.unique(run["number"][keep]).tolist():
+                at = run["number"] == n
+                images = [truth[n]]
+                for model in ("SVM", "CNN"):
+                    for values in (predictions, cleaned[clean.WINDOW]):
+                        images.append(clean.to_map(label_images[n], values[f"pred_{model}"][at]))
+                name = f"{n}-VNIR-{subset[n]}.h5"
+                vnir = data.read_cube(args.data / "minicubes" / name)
+                panels.append((n, vnir, images))
+            plot_maps(panels, document, seed, args.results / "maps" / f"{document}.png")
+    evaluate.write_csv(args.results / "cleaning_scores.csv", summary)
+    evaluate.write_csv(args.results / "cleaning_per_document.csv", table)
+    print(f"mean over {len(args.seeds)} splits, in %; window 0 is without cleaning")
+    models = list(dict.fromkeys(r["model"] for r in summary))
+    for scope in evaluate.SCOPES:
+        for name in ("accuracy", "macro_f1"):
+            print(f"\n{scope} {name}\n{'window':8}" + "".join(f"{m:>16}" for m in models))
+            for window in (0, *args.windows):
+                means = [
+                    np.mean(
+                        [
+                            r[name]
+                            for r in summary
+                            if (r["window"], r["scope"], r["model"]) == (window, scope, m)
+                        ]
+                    )
+                    for m in models
+                ]
+                print(f"{window:<8}" + "".join(f"{100 * v:16.1f}" for v in means))
+    print(f"\nmaps of {len(drawn)} historical documents: {args.results / 'maps'}")
+
+
 def cmd_evaluate(args: argparse.Namespace) -> None:
     by_scope, by_document = [], []
     paths = sorted(p for f in ("classical", "cnn") for p in (args.results / f).glob("seed*.npz"))
@@ -301,6 +392,55 @@ def plot_spectra(panels: list, path: Path, title: str, join_nm: float | None = N
     plt.close(fig)
 
 
+def plot_maps(panels: list, document: str, seed: int, path: Path) -> None:
+    """Rows: minicubes. Columns: color view, ground truth, SVM and CNN, raw and cleaned."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.colors import ListedColormap
+    from matplotlib.patches import Patch
+
+    titles = ("Color view", "Ground truth", "SVM", "SVM cleaned", "CNN", "CNN cleaned")
+    colors = ListedColormap(["#efefef", *CLASS_COLORS.values()])
+    heights = [2.0 * min(1.6, max(0.5, v.data.shape[0] / v.data.shape[1])) for _, v, _ in panels]
+    height = sum(heights) + 0.35 * len(panels) + 1.1
+    fig, axes = plt.subplots(
+        len(panels),
+        len(titles),
+        figsize=(2.0 * len(titles) + 0.6, height),
+        squeeze=False,
+        gridspec_kw={"height_ratios": heights},
+    )
+    for row, (number, vnir, images) in zip(axes, panels, strict=True):
+        bands = [int(np.argmin(np.abs(vnir.wavelengths - nm))) for nm in (640, 550, 460)]
+        view = vnir.data[..., bands]
+        row[0].imshow(np.clip(view / np.percentile(view, 99), 0, 1) ** (1 / 2.2))
+        for ax, image in zip(row[1:], images, strict=True):
+            ax.imshow(image, cmap=colors, vmin=-1, vmax=len(CLASS_COLORS) - 1, interpolation="none")
+        for i, ax in enumerate(row):
+            ax.set_xticks([])
+            ax.set_yticks([])
+            ax.spines[:].set_visible(False)
+            if number == panels[0][0]:
+                ax.set_title(titles[i], fontsize=9, color=INK)
+        row[0].set_ylabel(number, fontsize=9, color=MUTED)
+    fig.suptitle(
+        f"{document}: ink classes on test split {seed} (ink position from the ground truth)",
+        x=0.01,
+        ha="left",
+        fontsize=11,
+        color=INK,
+    )
+    fig.tight_layout(rect=(0, 0.4 / height, 1, 1))
+    keys = [Patch(color=CLASS_COLORS[c], label=CLASS_NAMES[c]) for c in CLASS_COLORS]
+    keys.append(Patch(color="#efefef", label="Not ink"))
+    fig.legend(handles=keys, loc="lower left", ncols=4, frameon=False, fontsize=9, labelcolor=INK)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(path, dpi=130, facecolor="white")
+    plt.close(fig)
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="hyperdoc_ink_benchmark.cli", description=__doc__)
     parser.add_argument("--data", type=Path, default=Path("data"), help="data folder")
@@ -345,6 +485,11 @@ def main(argv: list[str] | None = None) -> None:
     p = commands.add_parser("evaluate", help="score the saved predictions of all splits")
     p.add_argument("--results", type=Path, default=Path("results"), help="output folder")
     p.set_defaults(run=cmd_evaluate)
+
+    p = commands.add_parser("map", help="clean the predicted maps; draw the historical ones")
+    p.add_argument("--seeds", type=int, nargs="+", default=list(range(5)), help="which splits")
+    p.add_argument("--results", type=Path, default=Path("results"), help="output folder")
+    p.set_defaults(run=cmd_map, windows=(3, clean.WINDOW, 7))
 
     args = parser.parse_args(argv)
     args.run(args)
