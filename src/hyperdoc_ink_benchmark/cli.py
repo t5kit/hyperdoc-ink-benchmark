@@ -219,11 +219,15 @@ def cmd_repeat_cnn(args: argparse.Namespace) -> None:
 
 def cmd_check_svm(args: argparse.Namespace) -> None:
     """Score the SVM with other training sets than the benchmark's, to explain its scores."""
+    if args.mockups == "all" and args.split != "documents":
+        raise SystemExit("--mockups all works only with --split documents")
     mockups = set(json.loads((args.splits / "mockups.json").read_text()))
+    published = splits.load_split(args.splits / f"seed{args.seed}.json")
+    if args.mockups == "all":  # more to train on; the test minicubes stay the same
+        mockups |= set(published.train)
     items = [
         i for i in splits.load_items(args.data) if i.subset != "mock-up" or i.number in mockups
     ]
-    published = splits.load_split(args.splits / f"seed{args.seed}.json")
     parts = {
         "documents": lambda: [published],
         "shared": lambda: splits.halve_test(published, items, args.seed),
@@ -243,8 +247,10 @@ def cmd_check_svm(args: argparse.Namespace) -> None:
     at, predicted = (np.concatenate(column) for column in zip(*done, strict=True))
     base = {"y": pixels.y[at], "document": pixels.document[at], "subset": pixels.subset[at]}
     by_scope, _ = evaluate.evaluate_run(base | {"pred_SVM": predicted}, args.seed)
-    rows = [{"split": args.split, "train_pixels": args.pixels, **row} for row in by_scope]
-    name = f"{args.split}_{args.pixels}_seed{args.seed}.csv"
+    setting = {"split": args.split, "mockups": args.mockups, "train_pixels": args.pixels}
+    rows = [setting | row for row in by_scope]
+    prefix = "all-mockups" if args.mockups == "all" else args.split
+    name = f"{prefix}_{args.pixels}_seed{args.seed}.csv"
     evaluate.write_csv(args.results / "svm_checks" / name, rows)
     print(f"{name}: accuracy {rows[0]['accuracy']:.4f} on {len(at)} test pixels", flush=True)
 
@@ -550,6 +556,12 @@ def main(argv: list[str] | None = None) -> None:
         default="documents",
         help="documents: as published; shared: same test pixels, but training also sees other "
         "minicubes of the test documents; minicubes: a random split that ignores documents",
+    )
+    p.add_argument(
+        "--mockups",
+        choices=("listed", "all"),
+        default="listed",
+        help="mock-ups to train on: those in mockups.json, or all of the training documents",
     )
     p.add_argument("--pixels", type=int, default=classical.TRAIN_PIXELS, help="training pixels")
     p.add_argument("--jobs", type=int, default=2, help="threads for the prediction")
